@@ -58,6 +58,8 @@ NUDGE_NO_TIME_TEXT = "你現在沒有在計時！還不讀書嗎"
 # 不知道對方的時間時，自訂文字裡的標記換成這個
 NUDGE_UNKNOWN_TIME = "一段時間"
 NUDGE_MAX_LENGTH = 200
+# 同一類別結束後，多久內再開始不重複發「已開始讀書」通知（換頻道、斷線重連、短暫離開）
+FOLLOW_QUIET_SECONDS = 10 * 60
 
 # 類別代碼 -> (emoji, 顯示名稱)
 CATEGORIES = {
@@ -206,6 +208,7 @@ class TimeRecordBot(commands.Bot):
         self.panel_refreshed_at = {}  # guild_id -> 打卡面板上次更新的時間（time.monotonic）
         self.panel_refresh_tasks = {}  # guild_id -> 等待中的面板更新
         self.panel_timers = {}  # (guild_id, user_id) -> (更新計時訊息的 task, 該訊息所屬的互動)
+        self.follow_tasks = set()  # 發送中的「已開始讀書」通知，保留參照避免 task 被回收
         self.nudged_at = {}  # (guild_id, user_id) -> 上次被催讀書的時間
 
     async def setup_hook(self):
@@ -305,6 +308,39 @@ class TimeRecordBot(commands.Bot):
             self.panel_refresh_tasks.pop(guild_id, None)  # 更新途中的新變動會再排一次
         await self.refresh_panel(guild_id)
 
+    def is_new_start(self, guild_id: int, user_id: int, category: str, now: int) -> bool:
+        """現在開始這個類別算不算「剛開始」讀書/工作。要在寫入新時段之前呼叫。"""
+        if category not in REPORT_CATEGORIES:
+            return False
+        last = self.db.get_last_active_ts(guild_id, user_id, category, now)
+        return last is None or now - last >= FOLLOW_QUIET_SECONDS
+
+    def notify_followers(self, guild: discord.Guild, member: Union[discord.Member, discord.User], category: str) -> None:
+        """在背景私訊所有追蹤 member 的人，不耽誤按鈕回覆。"""
+        followers = self.db.get_followers(guild.id, member.id)
+        if followers:
+            task = asyncio.create_task(self._send_follow_notifications(guild, member, category, followers))
+            self.follow_tasks.add(task)
+            task.add_done_callback(self.follow_tasks.discard)
+
+    async def _send_follow_notifications(self, guild, member, category: str, followers) -> None:
+        emoji, name = CATEGORIES[category]
+        text = (
+            f"{emoji} **{discord.utils.escape_markdown(member.display_name)}** 已開始{name}！"
+            f"（{discord.utils.escape_markdown(guild.name)}）"
+        )
+        for user_id in followers:
+            try:
+                # 沒有開啟成員 intent，快取不完整，所以直接向 Discord 確認對方還在伺服器裡
+                follower = guild.get_member(user_id) or await guild.fetch_member(user_id)
+                await follower.send(text)
+            except (discord.NotFound, discord.Forbidden):
+                # 已離開伺服器或關閉私訊：直接關掉通知，避免每次都送出注定失敗的請求
+                log.info("無法私訊 %s，已關閉對方在伺服器 %s 的開始讀書通知", user_id, guild.id)
+                self.db.set_follow_enabled(guild.id, user_id, False)
+            except (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError) as e:
+                log.warning("開始讀書通知發送給 %s 失敗：%s", user_id, e)
+
     async def on_ready(self):
         log.info("已登入為 %s (id=%s)", self.user, self.user.id)
         if not self.reconciled:
@@ -359,7 +395,10 @@ class TimeRecordBot(commands.Bot):
                 # 語音頻道優先：進入追蹤中的語音頻道就結束面板打卡，避免重複計時
                 panel_changed |= bool(self.db.close_user_sessions(guild_id, member.id, now, source="button"))
                 panel_changed |= category in PANEL_ZONES
+                new_start = self.is_new_start(guild_id, member.id, category, now)
                 self.db.open_session(guild_id, member.id, after.channel.id, category, now)
+                if new_start:
+                    self.notify_followers(member.guild, member, category)
         if panel_changed:
             self.request_panel_refresh(guild_id)
 
@@ -838,8 +877,11 @@ async def panel_enter(interaction: discord.Interaction, category: str):
         start_panel_timer(interaction)
         return
 
+    new_start = bot.is_new_start(guild_id, user.id, category, now)
     bot.db.close_user_sessions(guild_id, user.id, now)
     bot.db.open_session(guild_id, user.id, interaction.channel_id, category, now, source="button")
+    if new_start:
+        bot.notify_followers(interaction.guild, user, category)
     note = ""
     if current is not None:
         note = f"\n（剛才在 {zone_label(current['category'])} 待了 {fmt_duration(now - current['join_ts'])}）"
@@ -1068,6 +1110,99 @@ async def panel_cmd(interaction: discord.Interaction):
         except discord.HTTPException:
             note = f"。舊的面板（<#{old['channel_id']}>）無法自動刪除，請手動刪掉"
     await interaction.response.send_message(f"✅ 已發佈打卡面板{note}", ephemeral=True)
+
+
+# ================= 開始讀書通知 =================
+
+follow_group = app_commands.Group(
+    name="follow", description="有人開始讀書或工作時，用私訊通知你", guild_only=True
+)
+
+
+def follow_summary(guild_id: int, user_id: int) -> str:
+    enabled, base, exceptions = bot.db.get_follow(guild_id, user_id)
+    mentions = "、".join(f"<@{uid}>" for uid in exceptions[:50])
+    if len(exceptions) > 50:
+        mentions += f"…等 {len(exceptions)} 人"
+    if base == "all":
+        who = "所有人" + (f"，除了 {mentions}" if exceptions else "")
+    else:
+        who = mentions or "（沒有任何人，用 `/follow add` 加入）"
+    state = "🔔 通知已開啟" if enabled else "🔕 通知未開啟，用 `/follow on` 開啟"
+    return f"{state}\n追蹤名單：{who}"
+
+
+async def reply_follow(interaction: discord.Interaction, message: str = "") -> None:
+    summary = follow_summary(interaction.guild_id, interaction.user.id)
+    await interaction.response.send_message(f"{message}\n{summary}".strip(), ephemeral=True)
+
+
+@follow_group.command(name="on", description="開啟通知（預設追蹤伺服器裡的所有人）")
+async def follow_on_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    # 先試發一則，確定對方收得到私訊
+    try:
+        await interaction.user.send(
+            f"🔔 已開啟「{discord.utils.escape_markdown(interaction.guild.name)}」的開始讀書通知。"
+            "想關閉的話，請在伺服器裡用 `/follow off`。"
+        )
+    except discord.Forbidden:
+        await interaction.followup.send(
+            "我沒辦法私訊你，所以沒有開啟通知。請在這個伺服器的「隱私設定」允許私人訊息後再試一次。", ephemeral=True
+        )
+        return
+    bot.db.set_follow_enabled(interaction.guild_id, interaction.user.id, True)
+    await interaction.followup.send(follow_summary(interaction.guild_id, interaction.user.id), ephemeral=True)
+
+
+@follow_group.command(name="off", description="關閉通知（追蹤名單會保留）")
+async def follow_off_cmd(interaction: discord.Interaction):
+    bot.db.set_follow_enabled(interaction.guild_id, interaction.user.id, False)
+    await interaction.response.send_message("🔕 已關閉通知，追蹤名單會保留。", ephemeral=True)
+
+
+async def change_follow(interaction: discord.Interaction, member: discord.Member, following: bool) -> None:
+    if member.bot or member.id == interaction.user.id:
+        await interaction.response.send_message("不能選擇自己或機器人。", ephemeral=True)
+        return
+    changed = bot.db.set_following(interaction.guild_id, interaction.user.id, member.id, following)
+    if changed:
+        message = f"✅ 已{'追蹤' if following else '取消追蹤'} {member.mention}"
+    else:
+        message = f"{member.mention} 本來就{'在' if following else '不在'}追蹤名單裡"
+    await reply_follow(interaction, message)
+
+
+@follow_group.command(name="add", description="把某人加入你的追蹤名單")
+@app_commands.describe(member="要追蹤的成員")
+async def follow_add_cmd(interaction: discord.Interaction, member: discord.Member):
+    await change_follow(interaction, member, True)
+
+
+@follow_group.command(name="remove", description="把某人移出你的追蹤名單")
+@app_commands.describe(member="不想再收到通知的成員")
+async def follow_remove_cmd(interaction: discord.Interaction, member: discord.Member):
+    await change_follow(interaction, member, False)
+
+
+@follow_group.command(name="all", description="把追蹤名單重設為伺服器裡的所有人")
+async def follow_all_cmd(interaction: discord.Interaction):
+    bot.db.reset_follow_list(interaction.guild_id, interaction.user.id, "all")
+    await reply_follow(interaction, "✅ 已重設追蹤名單")
+
+
+@follow_group.command(name="clear", description="清空追蹤名單，之後只追蹤你用 /follow add 加入的人")
+async def follow_clear_cmd(interaction: discord.Interaction):
+    bot.db.reset_follow_list(interaction.guild_id, interaction.user.id, "none")
+    await reply_follow(interaction, "✅ 已清空追蹤名單")
+
+
+@follow_group.command(name="list", description="查看通知有沒有開啟，以及你的追蹤名單")
+async def follow_list_cmd(interaction: discord.Interaction):
+    await reply_follow(interaction)
+
+
+bot.tree.add_command(follow_group)
 
 
 # ================= 統計指令 =================

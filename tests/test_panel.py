@@ -21,7 +21,7 @@ T0 = 1_760_000_000
 
 def make_interaction(user_id=ME):
     it = MagicMock()
-    it.guild_id = G
+    it.guild_id = it.guild.id = G
     it.channel_id = PANEL_CH
     it.user.id = user_id
     it.response.send_message = AsyncMock()

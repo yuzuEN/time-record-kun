@@ -38,6 +38,21 @@ CREATE TABLE IF NOT EXISTS panels (
     message_id INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS follow_settings (
+    guild_id INTEGER NOT NULL,
+    user_id  INTEGER NOT NULL,             -- 收通知的人
+    enabled  INTEGER NOT NULL DEFAULT 0,
+    base     TEXT    NOT NULL DEFAULT 'all',  -- all：追蹤所有人，follow_exceptions 是不追蹤的人；none：只追蹤 follow_exceptions 裡的人
+    PRIMARY KEY (guild_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS follow_exceptions (
+    guild_id  INTEGER NOT NULL,
+    user_id   INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id, target_id)
+);
+
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -156,6 +171,15 @@ class Database:
         row = self.conn.execute(
             "SELECT MAX(leave_ts) AS last FROM sessions WHERE guild_id = ? AND user_id = ?",
             (guild_id, user_id),
+        ).fetchone()
+        return row["last"]
+
+    def get_last_active_ts(self, guild_id: int, user_id: int, category: str, now: int) -> Optional[int]:
+        """某使用者最近一次在某類別計時到什麼時候，還在計時則為 now；不含手動補登。沒有紀錄時回傳 None。"""
+        row = self.conn.execute(
+            "SELECT MAX(COALESCE(leave_ts, ?)) AS last FROM sessions "
+            "WHERE guild_id = ? AND user_id = ? AND category = ? AND source != 'manual'",
+            (now, guild_id, user_id, category),
         ).fetchone()
         return row["last"]
 
@@ -284,6 +308,58 @@ class Database:
 
     def clear_panel(self, guild_id: int) -> None:
         self._exec("DELETE FROM panels WHERE guild_id = ?", (guild_id,))
+
+    # ---------- 開始讀書通知 ----------
+
+    def get_follow(self, guild_id: int, user_id: int) -> Tuple[bool, str, List[int]]:
+        """回傳 (有沒有開啟通知, base, 例外名單)；沒設定過則是未開啟、追蹤所有人。"""
+        row = self.conn.execute(
+            "SELECT enabled, base FROM follow_settings WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+        ).fetchone()
+        exceptions = [
+            r["target_id"] for r in self.conn.execute(
+                "SELECT target_id FROM follow_exceptions WHERE guild_id = ? AND user_id = ? ORDER BY rowid",
+                (guild_id, user_id),
+            )
+        ]
+        return (bool(row["enabled"]), row["base"], exceptions) if row else (False, "all", exceptions)
+
+    def set_follow_enabled(self, guild_id: int, user_id: int, enabled: bool) -> None:
+        self._exec(
+            "INSERT INTO follow_settings (guild_id, user_id, enabled) VALUES (?, ?, ?) "
+            "ON CONFLICT (guild_id, user_id) DO UPDATE SET enabled = excluded.enabled",
+            (guild_id, user_id, int(enabled)),
+        )
+
+    def reset_follow_list(self, guild_id: int, user_id: int, base: str) -> None:
+        """把追蹤名單重設為所有人（all）或清空（none）。"""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO follow_settings (guild_id, user_id, base) VALUES (?, ?, ?) "
+                "ON CONFLICT (guild_id, user_id) DO UPDATE SET base = excluded.base",
+                (guild_id, user_id, base),
+            )
+            self.conn.execute("DELETE FROM follow_exceptions WHERE guild_id = ? AND user_id = ?", (guild_id, user_id))
+
+    def set_following(self, guild_id: int, user_id: int, target_id: int, following: bool) -> bool:
+        """把 target 加入或移出追蹤名單。回傳名單有沒有改變。"""
+        _, base, _ = self.get_follow(guild_id, user_id)
+        if following == (base == "all"):  # 和預設相同，不需要例外
+            sql = "DELETE FROM follow_exceptions WHERE guild_id = ? AND user_id = ? AND target_id = ?"
+        else:
+            sql = "INSERT OR IGNORE INTO follow_exceptions (guild_id, user_id, target_id) VALUES (?, ?, ?)"
+        return self._exec(sql, (guild_id, user_id, target_id)).rowcount > 0
+
+    def get_followers(self, guild_id: int, target_id: int) -> List[int]:
+        """開啟通知且有追蹤 target 的人（不含 target 自己）。"""
+        rows = self.conn.execute(
+            "SELECT f.user_id FROM follow_settings f LEFT JOIN follow_exceptions e "
+            "ON e.guild_id = f.guild_id AND e.user_id = f.user_id AND e.target_id = ? "
+            "WHERE f.guild_id = ? AND f.enabled = 1 AND f.user_id != ? "
+            "AND (f.base = 'all') = (e.target_id IS NULL)",
+            (target_id, guild_id, target_id),
+        ).fetchall()
+        return [r["user_id"] for r in rows]
 
     # ---------- meta ----------
 
