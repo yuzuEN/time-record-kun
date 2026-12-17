@@ -204,7 +204,7 @@ class EnsureCanViewTest(BotTestCase):
 
 class QueryCommandsPrivacyTest(BotTestCase):
     """所有能指定 member 的查詢指令，在私人模式下都不能查別人。"""
-    COMMANDS = ["today_cmd", "stats_cmd", "log_cmd", "channeltime_cmd", "status_cmd", "export_cmd"]
+    COMMANDS = ["today_cmd", "stats_cmd", "log_cmd", "channeltime_cmd", "status_cmd", "export_cmd", "timeline_cmd", "heatmap_cmd"]
 
     async def test_non_admin_blocked_from_others(self):
         self.db.set_privacy(G, "private")

@@ -55,7 +55,7 @@ https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot+applicat
 | View Channels | 看得到語音頻道，才能收到成員進出的事件 |
 | Send Messages | 回覆指令 |
 | Embed Links | 以嵌入卡片顯示統計 |
-| Attach Files | `/export` 傳送 CSV 檔 |
+| Attach Files | `/export` 傳送 CSV 檔，`/timeline`、`/heatmap` 傳送圖片 |
 
 （以上加總的權限值即為 `52224`。）
 

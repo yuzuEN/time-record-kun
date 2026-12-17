@@ -15,9 +15,11 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
+from charts import DayRow, render_heatmap, render_timeline
 from db import Database
 from stats import (
-    aggregate, aggregate_by_channel, aggregate_by_user, day_start_ts, fmt_date, fmt_duration, parse_range,
+    aggregate, aggregate_by_channel, aggregate_by_user, clock_segments, day_start_ts, fmt_date, fmt_duration,
+    parse_range,
 )
 
 load_dotenv()
@@ -69,6 +71,8 @@ CATEGORIES = {
 REPORT_CATEGORIES = ("study", "work")
 TOTAL_LABEL = "⏱️ 合計（讀書＋工作）"
 CATEGORY_CHOICES =[app_commands.Choice(name=f"{e} {n}", value=k) for k, (e, n) in CATEGORIES.items()]
+# /heatmap 顯示幾週（約半年）
+HEATMAP_WEEKS = 26
 # 打卡面板上的區域：類別代碼 -> 區域名稱（依按鈕順序，不含 Minecraft）
 PANEL_ZONES = {"work": "工作室", "study": "讀書室", "rest": "休息區", "eat": "吃飯區"}
 # /add 手動補登的時段不屬於任何頻道，channel_id 存成這個值
@@ -1152,6 +1156,73 @@ async def stats_cmd(interaction: discord.Interaction, days: app_commands.Range[i
         )
     embed.add_field(name=TOTAL_LABEL, value=fmt_duration(counted_total(grand)), inline=False)
     await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="timeline", description="用時間格查看每天幾點開始讀書、工作到幾點")
+@app_commands.describe(days="天數（1~31，預設 14）", member="要查詢的成員（預設為自己）")
+@app_commands.guild_only()
+async def timeline_cmd(interaction: discord.Interaction, days: app_commands.Range[int, 1, 31] = 14, member: Optional[discord.Member] = None):
+    target = member or interaction.user
+    if not await ensure_can_view(interaction, target):
+        return
+    now = int(time.time())
+    first_day = local_now().date() - timedelta(days=days - 1)
+    start = day_start_ts(first_day, TZ)
+    sessions = [
+        s for s in bot.db.query_sessions(interaction.guild_id, target.id, start, now) if s["category"] in REPORT_CATEGORIES
+    ]
+    by_day = clock_segments(sessions, start, now, now, TZ)
+    totals = aggregate(sessions, start, now, now, TZ)
+    rows = []
+    for i in range(days):
+        day = first_day + timedelta(days=i)
+        segments = by_day.get(day, [])
+        rows.append(DayRow(
+            day,
+            [(cat, begin, end) for cat, begin, end, _ in segments],
+            # 從前一天延續過午夜的時段不算當天的「開始」
+            min((begin for _, begin, _, continued in segments if not continued), default=None),
+            counted_total(totals.get(day, {})),
+        ))
+    embed = discord.Embed(
+        title=f"🗓️ 最近 {days} 天的讀書時間格",
+        description="一列是一天，一格是半小時。🟦 讀書　🟧 工作\nStart 是當天第一次開始的時間，Total 是讀書＋工作的合計。",
+        color=0x338CED,
+    )
+    embed.set_author(name=target.display_name, icon_url=target.display_avatar.url)
+    embed.set_image(url="attachment://timeline.png")
+    embed.set_footer(text=f"時區 {TZ.key}")
+    await interaction.response.send_message(embed=embed, file=discord.File(render_timeline(rows), filename="timeline.png"))
+
+
+@bot.tree.command(name="heatmap", description="用熱力圖查看最近半年每天讀書＋工作多久")
+@app_commands.describe(member="要查詢的成員（預設為自己）")
+@app_commands.guild_only()
+async def heatmap_cmd(interaction: discord.Interaction, member: Optional[discord.Member] = None):
+    target = member or interaction.user
+    if not await ensure_can_view(interaction, target):
+        return
+    now = int(time.time())
+    today = local_now().date()
+    first_day = today - timedelta(days=today.weekday(), weeks=HEATMAP_WEEKS - 1)
+    start = day_start_ts(first_day, TZ)
+    sessions = bot.db.query_sessions(interaction.guild_id, target.id, start, now)
+    totals = {d: counted_total(t) for d, t in aggregate(sessions, start, now, now, TZ).items()}
+    totals = {d: sec for d, sec in totals.items() if sec}
+
+    embed = discord.Embed(
+        title="🔥 最近半年的讀書熱力圖", description="一格是一天，顏色越亮表示讀書＋工作越久。", color=0x338CED
+    )
+    embed.set_author(name=target.display_name, icon_url=target.display_avatar.url)
+    embed.add_field(name=TOTAL_LABEL, value=fmt_duration(sum(totals.values())), inline=True)
+    embed.add_field(name="有紀錄的天數", value=f"{len(totals)} 天", inline=True)
+    if totals:
+        best = max(totals, key=totals.get)
+        embed.add_field(name="最久的一天", value=f"{fmt_date(best)}　{fmt_duration(totals[best])}", inline=True)
+    embed.set_image(url="attachment://heatmap.png")
+    embed.set_footer(text=f"{first_day:%Y/%m/%d} ~ {today:%Y/%m/%d}・時區 {TZ.key}")
+    image = render_heatmap(totals, first_day, today)
+    await interaction.response.send_message(embed=embed, file=discord.File(image, filename="heatmap.png"))
 
 
 @bot.tree.command(name="log", description="查看某天的進出時間紀錄")

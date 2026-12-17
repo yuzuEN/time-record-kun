@@ -13,6 +13,8 @@
 - **頻道分類**：管理員可以把任何語音頻道指定為「讀書 / 休息 / 吃飯 / 工作 / Minecraft」其中一類，同一類可以有多個頻道。
 - **每日統計**：今天在各類頻道分別待了多久；合計只算讀書和工作。
 - **多日統計**：最近 N 天每天的明細，以及總計和日平均。
+- **每日時間格**：用圖片查看每天從幾點開始讀書、什麼時段在讀。
+- **熱力圖**：查看最近半年每天讀了多久。
 - **進出紀錄**：查看某一天每一次進出的時間點。
 - **各頻道時間**：查看某一天在每個語音頻道各待了多久。
 - **排行榜**：伺服器成員在某類頻道的時數排名。
@@ -116,6 +118,8 @@ Discord 在成員的語音狀態改變時，會透過 Gateway 送出 `VOICE_STAT
 | `/channels` | 列出目前追蹤中的頻道 | `/channels` |
 | `/today [member]` | 今天各類別各待多久，合計只算讀書和工作 | `/today` |
 | `/stats [days] [member]` | 最近 N 天的明細、合計（只算讀書和工作）與日平均（預設 7 天，最多 186 天；超過 31 天時改為每週一行） | `/stats days:14` |
+| `/timeline [days] [member]` | 每天的時間格圖片：一列一天、一格半小時，顯示讀書和工作的時段、當天第一次開始的時間與合計（預設 14 天，最多 31 天） | `/timeline days:7` |
+| `/heatmap [member]` | 最近半年（26 週）的熱力圖，顏色越亮表示當天讀書＋工作越久 | `/heatmap` |
 | `/log [date] [member]` | 某天每次進出的時間點（預設今天） | `/log date:2026-09-28` |
 | `/channeltime [date] [member]` | 某天在每個語音頻道各待多久（預設今天） | `/channeltime date:2026-09-28` |
 | `/status [member]` | 目前在哪個頻道或面板區域、已經待了多久 | `/status` |
@@ -133,7 +137,7 @@ Discord 在成員的語音狀態改變時，會透過 Gateway 送出 `VOICE_STAT
 | 🌐 公開（預設） | 所有人都能用 `[member]` 查詢任何人 |
 | 🔒 私人 | 一般成員只能查詢自己；擁有「管理伺服器」權限的人可以查詢所有人 |
 
-私人模式會限制 `/today`、`/stats`、`/log`、`/channeltime`、`/status`、`/export` 查詢別人。`/leaderboard` 與每日排行榜公告不受影響；如果也想限制排行榜，可以在「伺服器設定 → 整合」把 `/leaderboard` 只開放給特定身分組（見 [docs/setup.md](docs/setup.md#5-設定管理員權限)）。
+私人模式會限制 `/today`、`/stats`、`/timeline`、`/heatmap`、`/log`、`/channeltime`、`/status`、`/export` 查詢別人。`/leaderboard` 與每日排行榜公告不受影響；如果也想限制排行榜，可以在「伺服器設定 → 整合」把 `/leaderboard` 只開放給特定身分組（見 [docs/setup.md](docs/setup.md#5-設定管理員權限)）。
 
 ### 打卡面板
 
@@ -259,6 +263,7 @@ discordTimeRecord/
 ├── bot.py            # 機器人主程式：事件監聽、斜線指令
 ├── db.py             # SQLite 資料存取
 ├── stats.py          # 跨日切割與統計計算
+├── charts.py         # 時間格與熱力圖的圖片繪製
 ├── requirements.txt  # 相依套件
 ├── .env.example      # 設定檔範本
 ├── railway.json      # Railway 部署設定

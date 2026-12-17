@@ -1,7 +1,7 @@
 """統計計算：把時段依「本地日期」切割並加總。"""
 from collections import defaultdict
 from datetime import date, datetime, time as dtime, timedelta, tzinfo
-from typing import Dict, Iterable, Iterator, Tuple
+from typing import Dict, Iterable, Iterator, List, Tuple
 
 WEEKDAYS = "一二三四五六日"
 
@@ -56,6 +56,28 @@ def aggregate(sessions: Iterable, range_start: int, range_end: int, now: int, tz
         b = min(s["leave_ts"] if s["leave_ts"] is not None else now, range_end)
         for d, sec in split_by_day(a, b, tz):
             result[d][s["category"]] += sec
+    return result
+
+
+def clock_segments(
+    sessions: Iterable, range_start: int, range_end: int, now: int, tz: tzinfo
+) -> Dict[date, List[Tuple[str, int, int, bool]]]:
+    """回傳 {日期: [(類別, 開始, 結束, 是否為前一天延續)]}，開始與結束是當地時間午夜後的秒數（結束最大 86400）。"""
+    result: Dict[date, List[Tuple[str, int, int, bool]]] = defaultdict(list)
+
+    def clock(ts: int) -> int:
+        t = datetime.fromtimestamp(ts, tz)
+        return t.hour * 3600 + t.minute * 60 + t.second
+
+    for s in sessions:
+        cur = max(s["join_ts"], range_start)
+        stop = min(s["leave_ts"] if s["leave_ts"] is not None else now, range_end)
+        for d, sec in split_by_day(cur, stop, tz):
+            begin = clock(cur)
+            cur += sec
+            end = clock(cur) if local_date(cur, tz) == d else 24 * 3600
+            if end > begin:  # 日光節約時間往回調的那一小時可能相反，略過
+                result[d].append((s["category"], begin, end, cur - sec > s["join_ts"]))
     return result
 
 
