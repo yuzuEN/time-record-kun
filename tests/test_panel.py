@@ -313,6 +313,7 @@ class PanelViewTest(unittest.IsolatedAsyncioTestCase):
             [
                 ("panel:work", "工作室"), ("panel:study", "讀書室"), ("panel:rest", "休息區"),
                 ("panel:eat", "吃飯區"), ("panel:leave", "離開"), ("panel:nudge", "催讀書"),
+                ("panel:help", "使用說明"),
             ],
         )
 

@@ -1066,6 +1066,64 @@ async def panel_nudge(interaction: discord.Interaction):
     await interaction.response.send_message("要提醒誰讀書？", view=view, ephemeral=True)
 
 
+# ================= 使用說明 =================
+
+# 使用說明的內容：(標題, 內文)。新增指令時要一起更新，測試會檢查有沒有漏掉
+HELP_SECTIONS = [
+    (
+        "⏱️ 打卡",
+        "進入追蹤中的語音頻道就會自動計時，離開就結束；不想進語音頻道的話，按打卡面板上的按鈕也可以。\n"
+        "`/status`　目前在哪裡計時、待了多久\n"
+        "`/channels`　有哪些語音頻道會計時",
+    ),
+    (
+        "📊 查統計",
+        "`/today`　今天各類別待多久\n"
+        "`/stats`　最近幾天的明細與日均\n"
+        "`/timeline`　每天幾點開始讀書的時間格\n"
+        "`/heatmap`　最近半年的熱力圖\n"
+        "`/log`　某天每次進出的時間\n"
+        "`/channeltime`　某天在各頻道待多久\n"
+        "`/leaderboard`　伺服器排行榜\n"
+        "`/export`　匯出 CSV\n"
+        "合計只算讀書和工作，休息、吃飯、Minecraft 只單獨列出。",
+    ),
+    (
+        "🔔 開始讀書通知",
+        "`/follow on`、`/follow off`　有人開始讀書或工作時私訊通知你（預設關閉，開啟後追蹤所有人）\n"
+        "`/follow add`、`/follow remove`　把某人加入或移出追蹤名單\n"
+        "`/follow all`、`/follow clear`　名單重設為所有人，或清空\n"
+        "`/follow list`　查看目前的設定\n"
+        "`/follow hide`、`/follow show`　不讓自己被別人追蹤，或恢復",
+    ),
+]
+HELP_ADMIN_SECTION = (
+    "🛠️ 管理員",
+    "`/setup`、`/unset`　設定或取消要計時的語音頻道\n"
+    "`/panel`　在目前的頻道發佈打卡面板\n"
+    "`/add`、`/delete`　補登或刪除某人的時間\n"
+    "`/privacy`　成員能不能查詢別人的時間\n"
+    "`/report set`、`/report off`　每日排行榜公告\n"
+    "`/report preview`、`/report post`　預覽或手動發佈某天的排行榜\n"
+    "`/nudge set`、`/nudge off`　「催讀書」訊息要發在哪個頻道",
+)
+
+
+async def send_help(interaction: discord.Interaction) -> None:
+    """/help 與面板的「使用說明」共用。管理員指令只顯示給有「管理伺服器」權限的人。"""
+    embed = discord.Embed(title="❓ 使用說明", color=0x5865F2)
+    sections = HELP_SECTIONS + ([HELP_ADMIN_SECTION] if interaction.user.guild_permissions.manage_guild else [])
+    for name, value in sections:
+        embed.add_field(name=name, value=value, inline=False)
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+@bot.tree.command(name="help", description="查看使用說明（只有自己看得到）")
+@app_commands.guild_only()
+async def help_cmd(interaction: discord.Interaction):
+    await send_help(interaction)
+
+
 class PanelView(discord.ui.View):
     """打卡面板的按鈕。custom_id 固定，所以機器人重啟後舊面板上的按鈕仍然有效。"""
 
@@ -1083,6 +1141,11 @@ class PanelView(discord.ui.View):
         nudge = discord.ui.Button(label="催讀書", emoji="📣", style=discord.ButtonStyle.secondary, custom_id="panel:nudge")
         nudge.callback = panel_nudge
         self.add_item(nudge)
+        help_button = discord.ui.Button(
+            label="使用說明", emoji="❓", style=discord.ButtonStyle.secondary, custom_id="panel:help"
+        )
+        help_button.callback = send_help
+        self.add_item(help_button)
 
 
 @bot.tree.command(name="panel", description="在這個頻道發佈打卡面板，按按鈕就能開始工作/讀書/休息/吃飯計時")
