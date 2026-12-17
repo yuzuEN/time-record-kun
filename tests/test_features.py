@@ -270,12 +270,14 @@ class ChannelTimeTest(BotTestCase):
         add(self.db, ME, CH_STUDY, "work", now - 300, now - 250)
         add(self.db, ME, CH_REST, "rest", now - 250, now - 100)
         add(self.db, ME, CH_REST, "minecraft", now - 100, now - 50)
+        add(self.db, ME, CH_REST, "eat", now - 50, now - 20)
 
         it = make_interaction(make_member(ME))
         await bot.today_cmd.callback(it, member=None)
         fields = {f.name: f.value for f in sent(it)[1]["embed"].fields}
         self.assertEqual(fields[bot.TOTAL_LABEL], "2m30s")
         self.assertEqual(fields["☕ 休息"], "2m30s")  # 休息還是單獨列出
+        self.assertEqual(fields["🍚 吃飯"], "30s")  # 吃飯也不計入合計
 
         it = make_interaction(make_member(ME))
         await bot.stats_cmd.callback(it, days=1, member=None)

@@ -57,15 +57,16 @@ NUDGE_MAX_LENGTH = 200
 CATEGORIES = {
     "study": ("📚", "讀書"),
     "rest": ("☕", "休息"),
+    "eat": ("🍚", "吃飯"),
     "work": ("💼", "工作"),
     "minecraft": ("⛏️", "Minecraft"),
 }
-# 每日排行榜與各統計的「合計」只計算這些類別的時數（休息、Minecraft 只單獨列出，不計入合計）
+# 每日排行榜與各統計的「合計」只計算這些類別的時數（休息、吃飯、Minecraft 只單獨列出，不計入合計）
 REPORT_CATEGORIES = ("study", "work")
 TOTAL_LABEL = "⏱️ 合計（讀書＋工作）"
 CATEGORY_CHOICES =[app_commands.Choice(name=f"{e} {n}", value=k) for k, (e, n) in CATEGORIES.items()]
 # 打卡面板上的區域：類別代碼 -> 區域名稱（依按鈕順序，不含 Minecraft）
-PANEL_ZONES = {"work": "工作室", "study": "讀書室", "rest": "休息區"}
+PANEL_ZONES = {"work": "工作室", "study": "讀書室", "rest": "休息區", "eat": "吃飯區"}
 # /add 手動補登的時段不屬於任何頻道，channel_id 存成這個值
 MANUAL_CHANNEL_ID = 0
 
@@ -358,7 +359,7 @@ bot = TimeRecordBot()
 
 # ================= 管理指令 =================
 
-@bot.tree.command(name="setup", description="把語音頻道設定為某個類別（讀書/休息/工作/Minecraft）")
+@bot.tree.command(name="setup", description="把語音頻道設定為某個類別（讀書/休息/吃飯/工作/Minecraft）")
 @app_commands.describe(channel="要追蹤的語音頻道", category="頻道類別")
 @app_commands.choices(category=CATEGORY_CHOICES)
 @app_commands.default_permissions(manage_guild=True)
@@ -942,7 +943,7 @@ class PanelView(discord.ui.View):
         self.add_item(nudge)
 
 
-@bot.tree.command(name="panel", description="在這個頻道發佈打卡面板，按按鈕就能開始工作/讀書/休息計時")
+@bot.tree.command(name="panel", description="在這個頻道發佈打卡面板，按按鈕就能開始工作/讀書/休息/吃飯計時")
 @app_commands.default_permissions(manage_guild=True)
 @app_commands.guild_only()
 async def panel_cmd(interaction: discord.Interaction):

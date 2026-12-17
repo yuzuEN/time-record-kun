@@ -204,7 +204,7 @@ class PanelViewTest(unittest.IsolatedAsyncioTestCase):
             [(b.custom_id, b.label) for b in view.children],
             [
                 ("panel:work", "工作室"), ("panel:study", "讀書室"), ("panel:rest", "休息區"),
-                ("panel:leave", "離開"), ("panel:nudge", "催讀書"),
+                ("panel:eat", "吃飯區"), ("panel:leave", "離開"), ("panel:nudge", "催讀書"),
             ],
         )
 
@@ -262,6 +262,7 @@ class NudgeTest(PanelBotTestCase):
         for category, expected in (
             ("work", "你已經工作 10m00s 了！還不讀書嗎"),
             ("study", "你已經讀書 10m00s 了！繼續加油，不要停"),
+            ("eat", "你已經吃飯 10m00s 了！還不讀書嗎"),
             ("minecraft", "你已經玩 Minecraft 10m00s 了！還不讀書嗎"),
         ):
             with self.subTest(category):
@@ -552,11 +553,13 @@ class PanelEmbedTest(unittest.TestCase):
         db.open_session(G, ME + 1, VOICE_CH, "work", T0)
         db.open_session(G, ME + 2, VOICE_CH, "study", T0 + 3)
         db.open_session(G, ME + 3, VOICE_CH, "minecraft", T0)  # Minecraft 不在面板上
+        db.open_session(G, ME + 4, PANEL_CH, "eat", T0, source="button")
         fields = {f.name: f.value for f in bot.build_panel_embed(db, G).fields}
         self.assertEqual(fields, {
             "💼 工作室（1）": f"🎧 <@{ME + 1}>　<t:{T0}:R>",
             "📚 讀書室（3）": f"<@{ME}>　<t:{T0}:R>\n🎧 <@{ME + 2}>　<t:{T0 + 3}:R>\n<@{OTHER}>　<t:{T0 + 5}:R>",
             "☕ 休息區（0）": "—",
+            "🍚 吃飯區（1）": f"<@{ME + 4}>　<t:{T0}:R>",
         })
 
     def test_long_list_is_truncated(self):
