@@ -60,6 +60,18 @@ class FollowDbTest(unittest.TestCase):
         self.assertEqual(self.db.get_follow(G, FAN), (False, "none", [ME]))
 
 
+    def test_hidden_member_has_no_followers_until_shown(self):
+        self.db.set_follow_enabled(G, FAN, True)
+        self.db.set_follow_hidden(G, ME, True)
+        self.db.set_follow_hidden(G, ME, True)  # 重複設定不會出錯
+        self.db.set_following(G, FAN, ME, True)
+        self.assertEqual(self.db.get_followers(G, ME), [])
+        self.assertEqual(self.db.get_followers(G, OTHER), [FAN])
+        self.assertFalse(self.db.is_follow_hidden(G + 1, ME))  # 依伺服器分開
+        self.db.set_follow_hidden(G, ME, False)
+        self.assertEqual(self.db.get_followers(G, ME), [FAN])
+
+
 class FollowBotTestCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.db = Database(":memory:")
@@ -114,6 +126,13 @@ class NotifyTest(FollowBotTestCase):
         await self.voice(None, VOICE_CH)
         self.guild.fetch_member.assert_awaited_once_with(FAN)
         self.follower.send.assert_awaited_once_with("📚 **小\\*明** 已開始讀書！（讀書會）")
+
+    async def test_hidden_member_start_sends_nothing(self):
+        self.db.set_follow_hidden(G, ME, True)
+        await self.voice(None, VOICE_CH)
+        await self.voice(VOICE_CH, None)
+        await self.press("work")
+        self.follower.send.assert_not_awaited()
 
     async def test_panel_start_sends_dm_per_category(self):
         await self.press("rest")
@@ -185,6 +204,20 @@ class FollowCommandTest(FollowBotTestCase):
         self.assertIn("追蹤名單：所有人", await self.run_cmd("all"))
         self.assertIn("通知未開啟", await self.run_cmd("list"))
 
+    async def test_hide_and_show(self):
+        await self.run_cmd("hide")
+        self.assertTrue(self.db.is_follow_hidden(G, FAN))
+        self.assertIn("不被追蹤", await self.run_cmd("list"))
+        await self.run_cmd("show")
+        self.assertFalse(self.db.is_follow_hidden(G, FAN))
+        self.assertNotIn("不被追蹤", await self.run_cmd("list"))
+
+    async def test_adding_hidden_member_explains_why_nothing_arrives(self):
+        self.db.set_follow_hidden(G, ME, True)
+        member = MagicMock(id=ME, bot=False, mention=f"<@{ME}>")
+        self.assertIn("對方設定了不被追蹤", await self.run_cmd("add", member=member))
+        self.assertNotIn("對方設定了", await self.run_cmd("remove", member=member))
+
     async def test_cannot_follow_self_or_bot(self):
         for member in (MagicMock(id=FAN, bot=False), MagicMock(id=ME, bot=True)):
             self.assertIn("不能選擇", await self.run_cmd("add", member=member))
@@ -193,7 +226,7 @@ class FollowCommandTest(FollowBotTestCase):
         group = bot.bot.tree.get_command("follow")
         self.assertIsNone(group.default_permissions)
         self.assertTrue(group.guild_only)
-        self.assertEqual(sorted(c.name for c in group.commands), ["add", "all", "clear", "list", "off", "on", "remove"])
+        self.assertEqual(sorted(c.name for c in group.commands), ["add", "all", "clear", "hide", "list", "off", "on", "remove", "show"])
 
 
 if __name__ == "__main__":

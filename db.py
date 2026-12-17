@@ -53,6 +53,12 @@ CREATE TABLE IF NOT EXISTS follow_exceptions (
     PRIMARY KEY (guild_id, user_id, target_id)
 );
 
+CREATE TABLE IF NOT EXISTS follow_hidden (  -- 選擇不被追蹤的人
+    guild_id INTEGER NOT NULL,
+    user_id  INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -350,8 +356,23 @@ class Database:
             sql = "INSERT OR IGNORE INTO follow_exceptions (guild_id, user_id, target_id) VALUES (?, ?, ?)"
         return self._exec(sql, (guild_id, user_id, target_id)).rowcount > 0
 
+    def set_follow_hidden(self, guild_id: int, user_id: int, hidden: bool) -> None:
+        """設定某人要不要被追蹤；hidden 時他開始讀書不會通知任何人。"""
+        if hidden:
+            sql = "INSERT OR IGNORE INTO follow_hidden (guild_id, user_id) VALUES (?, ?)"
+        else:
+            sql = "DELETE FROM follow_hidden WHERE guild_id = ? AND user_id = ?"
+        self._exec(sql, (guild_id, user_id))
+
+    def is_follow_hidden(self, guild_id: int, user_id: int) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM follow_hidden WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+        ).fetchone() is not None
+
     def get_followers(self, guild_id: int, target_id: int) -> List[int]:
-        """開啟通知且有追蹤 target 的人（不含 target 自己）。"""
+        """開啟通知且有追蹤 target 的人（不含 target 自己）。target 選擇不被追蹤時沒有任何人。"""
+        if self.is_follow_hidden(guild_id, target_id):
+            return []
         rows = self.conn.execute(
             "SELECT f.user_id FROM follow_settings f LEFT JOIN follow_exceptions e "
             "ON e.guild_id = f.guild_id AND e.user_id = f.user_id AND e.target_id = ? "

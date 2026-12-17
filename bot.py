@@ -1129,7 +1129,10 @@ def follow_summary(guild_id: int, user_id: int) -> str:
     else:
         who = mentions or "（沒有任何人，用 `/follow add` 加入）"
     state = "🔔 通知已開啟" if enabled else "🔕 通知未開啟，用 `/follow on` 開啟"
-    return f"{state}\n追蹤名單：{who}"
+    text = f"{state}\n追蹤名單：{who}"
+    if bot.db.is_follow_hidden(guild_id, user_id):
+        text += "\n🙈 你設定了不被追蹤，用 `/follow show` 取消"
+    return text
 
 
 async def reply_follow(interaction: discord.Interaction, message: str = "") -> None:
@@ -1170,6 +1173,8 @@ async def change_follow(interaction: discord.Interaction, member: discord.Member
         message = f"✅ 已{'追蹤' if following else '取消追蹤'} {member.mention}"
     else:
         message = f"{member.mention} 本來就{'在' if following else '不在'}追蹤名單裡"
+    if following and bot.db.is_follow_hidden(interaction.guild_id, member.id):
+        message += "\n⚠️ 對方設定了不被追蹤，所以你不會收到對方的通知，除非對方取消設定"
     await reply_follow(interaction, message)
 
 
@@ -1195,6 +1200,21 @@ async def follow_all_cmd(interaction: discord.Interaction):
 async def follow_clear_cmd(interaction: discord.Interaction):
     bot.db.reset_follow_list(interaction.guild_id, interaction.user.id, "none")
     await reply_follow(interaction, "✅ 已清空追蹤名單")
+
+
+@follow_group.command(name="hide", description="不被追蹤：你開始讀書或工作時，不會通知任何人")
+async def follow_hide_cmd(interaction: discord.Interaction):
+    bot.db.set_follow_hidden(interaction.guild_id, interaction.user.id, True)
+    await interaction.response.send_message(
+        "🙈 已設定不被追蹤，你開始讀書或工作時不會通知任何人。打卡面板和統計不受影響。\n想恢復的話用 `/follow show`。",
+        ephemeral=True,
+    )
+
+
+@follow_group.command(name="show", description="取消不被追蹤：你開始讀書或工作時，會通知追蹤你的人")
+async def follow_show_cmd(interaction: discord.Interaction):
+    bot.db.set_follow_hidden(interaction.guild_id, interaction.user.id, False)
+    await interaction.response.send_message("👀 你現在可以被追蹤，開始讀書或工作時會通知追蹤你的人。", ephemeral=True)
 
 
 @follow_group.command(name="list", description="查看通知有沒有開啟，以及你的追蹤名單")
