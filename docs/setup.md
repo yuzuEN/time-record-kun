@@ -14,7 +14,7 @@
 
 ## 需求
 
-- Python 3.9 以上
+- Python 3.12
 - 一個 Discord 帳號，並且在要使用的伺服器擁有「管理伺服器」權限
 
 ---
@@ -158,4 +158,4 @@ python -m unittest discover tests
 
 ### 自動測試（GitHub Actions）
 
-每次 push 到 `main` 或開 Pull Request 時，GitHub Actions 會自動用 Python 3.9 與 3.12 執行全部測試（設定在 `.github/workflows/test.yml`），結果顯示在 GitHub 的 commit 旁邊與 **Actions** 分頁。
+每次 push 到 `main` 或開 Pull Request 時，GitHub Actions 會自動用 Python 3.12 執行全部測試（設定在 `.github/workflows/test.yml`），結果顯示在 GitHub 的 commit 旁邊與 **Actions** 分頁。
