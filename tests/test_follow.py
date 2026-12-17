@@ -85,7 +85,7 @@ class FollowBotTestCase(unittest.IsolatedAsyncioTestCase):
         self.db.set_channel(G, VOICE_CH2, "study")
 
     def interaction(self, user):
-        it = MagicMock(guild_id=G, guild=self.guild, user=user)
+        it = MagicMock(guild_id=G, channel_id=50, guild=self.guild, user=user)
         it.response.send_message = AsyncMock()
         it.response.defer = AsyncMock()
         it.followup.send = AsyncMock()
