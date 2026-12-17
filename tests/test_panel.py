@@ -25,6 +25,9 @@ def make_interaction(user_id=ME):
     it.channel_id = PANEL_CH
     it.user.id = user_id
     it.response.send_message = AsyncMock()
+    it.response.edit_message = AsyncMock()
+    it.edit_original_response = AsyncMock()
+    it.delete_original_response = AsyncMock()
     return it
 
 
@@ -141,6 +144,7 @@ class PanelBotTestCase(unittest.IsolatedAsyncioTestCase):
             (bot.bot, "db", self.db),
             (bot.bot, "refresh_panel", AsyncMock()),
             (bot.bot, "request_panel_refresh", MagicMock()),
+            (bot.bot, "panel_timers", {}),
             (bot.time, "time", MagicMock(return_value=T0 + 600)),
         ):
             p = patch.object(target, attr, value)
@@ -194,6 +198,110 @@ class PanelButtonTest(PanelBotTestCase):
         await bot.panel_leave(it)
         self.assertEqual(open_rows(self.db), [(ME, "study", "voice", T0)])
         self.assertIn("沒有用面板打卡", reply(it))
+
+
+class PanelTimerTest(PanelBotTestCase):
+    """打卡後只有本人看得到的計時訊息。"""
+
+    def setUp(self):
+        super().setUp()
+        self.clock = bot.time.time
+        self.ticks = 0
+        self.on_tick = {}  # 第幾次更新前要做的事
+
+        async def sleep(seconds):
+            self.ticks += 1
+            self.clock.return_value += seconds
+            if self.ticks in self.on_tick:
+                self.on_tick[self.ticks]()
+
+        p = patch.object(bot.asyncio, "sleep", sleep)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def timer(self):
+        return bot.bot.panel_timers[(G, ME)][0]
+
+    def leave(self):
+        self.db.close_user_sessions(G, ME, self.clock.return_value)
+
+    async def test_updates_to_the_second_then_disappears_when_session_ends(self):
+        self.on_tick[3] = self.leave  # 例如進入語音頻道或逾時自動結束
+        it = make_interaction()
+        await bot.panel_enter(it, "study")
+        await self.timer()
+        texts = [c.kwargs["content"] for c in it.edit_original_response.call_args_list]
+        self.assertEqual(len(texts), 2)
+        self.assertIn("**5s**", texts[0])
+        self.assertIn("**10s**", texts[1])
+        it.delete_original_response.assert_awaited_once()
+        self.assertEqual(bot.bot.panel_timers, {})
+
+    async def test_switching_zone_replaces_timer_and_resets(self):
+        first, second = make_interaction(), make_interaction()
+        await bot.panel_enter(first, "study")
+        old = self.timer()
+        self.clock.return_value += 100
+        await bot.panel_enter(second, "eat")
+        self.assertIs(bot.bot.panel_timers[(G, ME)][1], second)
+        await asyncio.gather(old, return_exceptions=True)
+        self.assertTrue(old.cancelled())
+        first.delete_original_response.assert_awaited_once()
+        self.assertIn("🍚 吃飯區**，已經 **0s**", reply(second))
+
+    async def test_leaving_removes_timer(self):
+        it = make_interaction()
+        await bot.panel_enter(it, "study")
+        await bot.panel_leave(make_interaction())
+        it.delete_original_response.assert_awaited_once()
+        self.assertEqual(bot.bot.panel_timers, {})
+
+    async def test_pauses_before_discord_edit_limit(self):
+        it = make_interaction()
+        await bot.panel_enter(it, "study")
+        await self.timer()
+        self.assertEqual(self.clock.return_value, self.now + bot.TIMER_LIFETIME_SECONDS)
+        self.assertLess(bot.TIMER_LIFETIME_SECONDS, 15 * 60)
+        self.assertIn("繼續更新", it.edit_original_response.call_args.kwargs["content"])
+        it.delete_original_response.assert_not_awaited()
+        self.assertEqual(len(open_rows(self.db)), 1)  # 只是停止更新訊息，計時還在繼續
+
+    async def test_transient_error_keeps_updating_but_missing_message_stops(self):
+        it = make_interaction()
+        it.edit_original_response.side_effect = [
+            bot.discord.DiscordServerError(MagicMock(status=503, reason="x"), "busy"),
+            None,
+            bot.discord.NotFound(MagicMock(status=404, reason="x"), "gone"),
+        ]
+        await bot.panel_enter(it, "study")
+        await self.timer()
+        self.assertEqual(it.edit_original_response.await_count, 3)
+        self.assertEqual(bot.bot.panel_timers, {})
+
+    async def test_resume_button_continues_same_message(self):
+        self.db.open_session(G, ME, PANEL_CH, "study", T0, source="button")
+        self.on_tick[2] = self.leave
+        view = bot.TimerView()
+        self.assertTrue(view.is_persistent())
+        it = make_interaction()
+        await view.children[0].callback(it)
+        self.assertIn("10m00s", it.response.edit_message.call_args.kwargs["content"])
+        await self.timer()
+        self.assertIn("10m05s", it.edit_original_response.call_args.kwargs["content"])
+
+    async def test_resume_while_running_does_not_delete_the_message(self):
+        first, second = make_interaction(), make_interaction()
+        await bot.panel_enter(first, "study")
+        await bot.TimerView().children[0].callback(second)
+        first.delete_original_response.assert_not_awaited()  # 兩次互動是同一則訊息
+        self.assertIs(bot.bot.panel_timers[(G, ME)][1], second)
+
+    async def test_resume_after_session_ended(self):
+        it = make_interaction()
+        await bot.TimerView().children[0].callback(it)
+        self.assertIn("已經結束", it.response.edit_message.call_args.kwargs["content"])
+        self.assertIsNone(it.response.edit_message.call_args.kwargs["view"])
+        self.assertEqual(bot.bot.panel_timers, {})
 
 
 class PanelViewTest(unittest.IsolatedAsyncioTestCase):

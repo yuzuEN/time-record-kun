@@ -31,6 +31,10 @@ HEARTBEAT_SECONDS = 60
 PANEL_MAX_HOURS = float(os.getenv("PANEL_MAX_HOURS", "12"))
 # 語音頻道進出時，打卡面板最多每幾秒更新一次，避免有人頻繁進出時一直編輯訊息而被限速
 PANEL_REFRESH_SECONDS = 30
+# 打卡後只有本人看得到的計時訊息，每幾秒更新一次
+TIMER_UPDATE_SECONDS = 5
+# Discord 只允許在按下按鈕後 15 分鐘內編輯這種訊息，所以在那之前停止更新，改請使用者按「繼續更新」
+TIMER_LIFETIME_SECONDS = 14 * 60 + 30
 # 每日排行榜遇到暫時性錯誤（被限速、Discord 伺服器錯誤、連線失敗）時，隔多久重試
 REPORT_RETRY_SECONDS = 15 * 60
 # 登入被 Discord 限速（429）時，第一次等多久再試，之後每次加倍，最多等到 LOGIN_RETRY_MAX_SECONDS
@@ -156,7 +160,7 @@ def build_panel_embed(db: Database, guild_id: int) -> discord.Embed:
     embed = discord.Embed(
         title="⏱️ 打卡面板",
         description="按下按鈕進入區域開始計時，換區直接按另一個，結束時按「離開」。\n"
-                    "再按一次目前所在的區域可以查看已經待了多久。🎧 表示在語音頻道裡。\n"
+                    "打卡後會有只有你看得到的計時訊息；關掉了的話，再按一次目前所在的區域就會重新顯示。🎧 表示在語音頻道裡。\n"
                     "想提醒別人讀書？按「催讀書」選擇成員，機器人會 @ 對方。",
         color=0x5865F2,
     )
@@ -197,6 +201,7 @@ class TimeRecordBot(commands.Bot):
         self.report_retry_at = {}  # guild_id -> 每日排行榜下次可以重試的時間
         self.panel_refreshed_at = {}  # guild_id -> 打卡面板上次更新的時間（time.monotonic）
         self.panel_refresh_tasks = {}  # guild_id -> 等待中的面板更新
+        self.panel_timers = {}  # (guild_id, user_id) -> (更新計時訊息的 task, 該訊息所屬的互動)
         self.nudged_at = {}  # (guild_id, user_id) -> 上次被催讀書的時間
 
     async def setup_hook(self):
@@ -207,6 +212,7 @@ class TimeRecordBot(commands.Bot):
         else:
             await self.tree.sync()
         self.add_view(PanelView())  # 讓機器人重啟前發出的打卡面板按鈕繼續有效
+        self.add_view(TimerView())
         self.heartbeat.start()
 
     @tasks.loop(seconds=HEARTBEAT_SECONDS)
@@ -721,6 +727,95 @@ bot.tree.add_command(nudge_group)
 
 # ================= 打卡面板 =================
 
+def get_panel_session(guild_id: int, user_id: int):
+    """某人目前用面板打卡的時段；沒有計時或是在語音頻道計時則為 None。"""
+    current = bot.db.get_open_session(guild_id, user_id)
+    return current if current is not None and current["source"] == "button" else None
+
+
+def timer_text(session, now: int, note: str = "", paused: bool = False) -> str:
+    join = session["join_ts"]
+    if paused:
+        # 這之後無法再編輯訊息，改用 Discord 客戶端會自動更新的相對時間，避免留下停住的秒數
+        return (
+            f"⏸️ 你正在 **{zone_label(session['category'])}**，從 <t:{join}:T> 開始（<t:{join}:R>），計時仍在進行\n"
+            "Discord 限制這則訊息最多更新 15 分鐘，按「繼續更新」可以再顯示到秒。" + note
+        )
+    return (
+        f"⏱️ 你正在 **{zone_label(session['category'])}**，已經 **{fmt_duration(now - join)}**"
+        f"（從 <t:{join}:T> 開始）{note}"
+    )
+
+
+async def stop_panel_timer(guild_id: int, user_id: int) -> None:
+    """停止更新並刪除某人的計時訊息。"""
+    task, interaction = bot.panel_timers.pop((guild_id, user_id), (None, None))
+    if task is None:
+        return
+    task.cancel()
+    await delete_timer_message(interaction)
+
+
+async def delete_timer_message(interaction: discord.Interaction) -> None:
+    try:
+        await interaction.delete_original_response()
+    except (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError):
+        pass  # 使用者可能已經自己關掉訊息
+
+
+def start_panel_timer(interaction: discord.Interaction, note: str = "") -> None:
+    """開始定時更新 interaction 的回覆。呼叫前要先處理掉舊的計時訊息。"""
+    key = (interaction.guild_id, interaction.user.id)
+    old_task, _ = bot.panel_timers.pop(key, (None, None))
+    if old_task is not None:
+        old_task.cancel()
+    bot.panel_timers[key] = (asyncio.create_task(run_panel_timer(interaction, note)), interaction)
+
+
+async def run_panel_timer(interaction: discord.Interaction, note: str) -> None:
+    key = (interaction.guild_id, interaction.user.id)
+    stop_at = int(time.time()) + TIMER_LIFETIME_SECONDS
+    try:
+        while True:
+            await asyncio.sleep(TIMER_UPDATE_SECONDS)
+            # 每次都重查，進入語音頻道、逾時自動結束或管理員刪除紀錄時也會跟著消失
+            session = get_panel_session(*key)
+            if session is None:
+                await delete_timer_message(interaction)
+                return
+            now = int(time.time())
+            paused = now >= stop_at
+            try:
+                await interaction.edit_original_response(content=timer_text(session, now, note, paused))
+            except discord.HTTPException as e:
+                if e.status != 429 and e.status < 500:
+                    return  # 訊息已經不存在，或不能再編輯
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                pass  # 暫時連不上，下次再試
+            if paused:
+                return
+    finally:
+        # 可能已經換成新的計時訊息，只清掉自己的
+        if bot.panel_timers.get(key, (None,))[0] is asyncio.current_task():
+            del bot.panel_timers[key]
+
+
+class TimerView(discord.ui.View):
+    """計時訊息的按鈕。custom_id 固定，機器人重啟後按一下就能接著更新。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="繼續更新", emoji="🔄", style=discord.ButtonStyle.secondary, custom_id="timer:resume")
+    async def resume(self, interaction: discord.Interaction, button: discord.ui.Button):
+        session = get_panel_session(interaction.guild_id, interaction.user.id)
+        if session is None:
+            await interaction.response.edit_message(content="這次計時已經結束了。", view=None)
+            return
+        await interaction.response.edit_message(content=timer_text(session, int(time.time())), view=self)
+        start_panel_timer(interaction)  # 用這次點擊重新取得 15 分鐘的編輯期限
+
+
 async def panel_enter(interaction: discord.Interaction, category: str):
     """按下區域按鈕：開始在該區計時；已在別區就換過去。"""
     guild_id, user = interaction.guild_id, interaction.user
@@ -734,20 +829,20 @@ async def panel_enter(interaction: discord.Interaction, category: str):
         )
         return
     if current is not None and current["category"] == category:
-        join = current["join_ts"]
-        await interaction.response.send_message(
-            f"你已經在 **{zone_label(category)}**，從 <t:{join}:t> 開始（<t:{join}:R>），"
-            f"目前已待 **{fmt_duration(now - join)}**",
-            ephemeral=True,
-        )
+        await interaction.response.send_message(timer_text(current, now), view=TimerView(), ephemeral=True)
+        await stop_panel_timer(guild_id, user.id)
+        start_panel_timer(interaction)
         return
 
     bot.db.close_user_sessions(guild_id, user.id, now)
     bot.db.open_session(guild_id, user.id, interaction.channel_id, category, now, source="button")
-    msg = f"✅ 你正在 **{zone_label(category)}**，從 <t:{now}:t> 開始計時"
+    note = ""
     if current is not None:
-        msg += f"\n（剛才在 {zone_label(current['category'])} 待了 {fmt_duration(now - current['join_ts'])}）"
-    await interaction.response.send_message(msg, ephemeral=True)
+        note = f"\n（剛才在 {zone_label(current['category'])} 待了 {fmt_duration(now - current['join_ts'])}）"
+    session = bot.db.get_open_session(guild_id, user.id)
+    await interaction.response.send_message(timer_text(session, now, note), view=TimerView(), ephemeral=True)
+    await stop_panel_timer(guild_id, user.id)
+    start_panel_timer(interaction, note)
     await bot.refresh_panel(guild_id)
 
 
@@ -764,6 +859,7 @@ async def panel_leave(interaction: discord.Interaction):
         f"🚪 已離開 **{zone_label(current['category'])}**，這次待了 **{fmt_duration(now - current['join_ts'])}**",
         ephemeral=True,
     )
+    await stop_panel_timer(guild_id, user.id)
     await bot.refresh_panel(guild_id)
 
 
